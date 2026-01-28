@@ -144,7 +144,7 @@ def deadzone(v, dz=0.1):
 temp_vertices = []
 temp_faces = []
 
-with open("./assets/teapot.obj", "r") as cubeFile:
+with open("./assets/girl OBJ.obj", "r") as cubeFile:
     for line in cubeFile.readlines():
         line = line.strip()
         parameters = line.split(" ")
@@ -167,7 +167,8 @@ move(vertices, -get_center(vertices))
 
 # Generate random colors
 colors = np.array([
-    [random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)] for _ in range(len(faces))
+    [255, 255, 255] for _ in range(len(faces))
+    # [random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)] for _ in range(len(faces))
 ])
 
 dtheta = 1
