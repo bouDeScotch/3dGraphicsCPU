@@ -4,6 +4,7 @@ from math import sin, cos
 import time
 import numpy as np
 import pygame.gfxdraw
+import random
 
 @dataclass
 class Vertex:
@@ -97,7 +98,7 @@ def draw_wireframe(faces, projected_vertices, behind, color, camera_pos: Tuple[f
     for face in final_faces:
         pygame.draw.polygon(screen, color, [pts_to_draw[face[0]], pts_to_draw[face[1]], pts_to_draw[face[2]]], 1)
 
-def draw_solid_faces(faces, vertices, projected_vertices, behind, color):
+def draw_solid_faces(faces, vertices, projected_vertices, behind, colors):
     faces_behind = behind[faces]
     valid_mask = ~np.any(faces_behind, axis=1)
     visible_faces = faces[valid_mask]
@@ -123,7 +124,7 @@ def draw_solid_faces(faces, vertices, projected_vertices, behind, color):
 
     z_depth = np.mean(tri_points[:, :, 2], axis=1)
 
-    base_col = np.array(color)
+    base_col = np.array(colors)[valid_mask][dets < 0]
     all_colors = intensities[:, np.newaxis] * base_col
     all_colors = all_colors.astype(np.uint8)
 
@@ -163,6 +164,11 @@ faces = np.array(temp_faces)
 print(f"{len(faces)} triangles")
 print(f"{len(vertices)} vertices")
 move(vertices, -get_center(vertices))
+
+# Generate random colors
+colors = np.array([
+    [random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)] for _ in range(len(faces))
+])
 
 dtheta = 1
 fov = 60
@@ -238,6 +244,6 @@ while running:
 
     screen.fill(BLACK)
     # draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
-    draw_solid_faces(faces, vertices, projected_vertices, behind, WHITE)
+    draw_solid_faces(faces, vertices, projected_vertices, behind, colors)
     pygame.display.flip()
     frame += 1
