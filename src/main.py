@@ -38,13 +38,11 @@ def rotate(vertices, xRot, yRot, zRot):
     vertices[:] = vertices @ rotation_matrix.T
 
 
-def move(vertices, dx, dy, dz):
-    for i in range(1, len(vertices)):
-        vertices[i] = Vertex(
-            vertices[i].x + dx,
-            vertices[i].y + dy,
-            vertices[i].z + dz,
-        )
+def move(vertices, position):
+    vertices += position
+
+def get_center(vertices):
+    return np.mean(vertices, axis=0)
 
 def project_vertices(vertices, camera_pos, scaling = (1000, 1000)):
     cx, cy, cz = camera_pos
@@ -82,11 +80,33 @@ def draw_wireframe(faces, projected_vertices, behind, color, camera_pos: Tuple[f
     visible_faces = faces[valid_mask]
 
     final_faces = get_visible_faces(projected_vertices, visible_faces)
-
-    pts_to_draw = projected_vertices.astype(np.int32)
+    
+    pts_to_draw = np.nan_to_num(projected_vertices)
+    pts_to_draw = pts_to_draw.astype(np.int32)
 
     for face in final_faces:
         pygame.draw.polygon(screen, color, [pts_to_draw[face[0]], pts_to_draw[face[1]], pts_to_draw[face[2]]], 1)
+
+def draw_solid_faces(faces, vertices, projected_vertices, behind, color):
+    faces_behind = behind[faces]
+    valid_mask = ~np.any(faces_behind, axis=1)
+    visible_faces = faces[valid_mask]
+
+    A_2d = projected_vertices[visible_faces[:, 0]]
+    B_2d = projected_vertices[visible_faces[:, 1]]
+    C_2d = projected_vertices[visible_faces[:, 2]]
+    dets = (B_2d[:, 0] - A_2d[:, 0]) * (C_2d[:, 1] - A_2d[:, 1]) - (B_2d[:, 1] - A_2d[:, 1]) * (C_2d[:, 0] - A_2d[:, 0])
+    final_faces = visible_faces[dets < 0]
+
+    z_coords = vertices[final_faces, 2]
+    z_depth = np.mean(z_coords, axis=1)
+
+    order = np.argsort(z_depth)[::-1]
+    sorted_faces = final_faces[order]
+
+    pts_int = projected_vertices.astype(np.int32)
+    for face in sorted_faces:
+        pygame.draw.polygon(screen, color, pts_int[face], 0)
 
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
@@ -96,12 +116,12 @@ def deadzone(v, dz=0.1):
 temp_vertices = []
 temp_faces = []
 
-with open("./assets/obj.obj", "r") as cubeFile:
+with open("./assets/teapot.obj", "r") as cubeFile:
     for line in cubeFile.readlines():
         line = line.strip()
         parameters = line.split(" ")
         if parameters[0] == "v":
-            x, y, z = parameters[2:]
+            x, y, z = parameters[1:]
             temp_vertices.append([float(x), float(y), float(z)])
         elif parameters[0] == "f":
             indices = [int(p.split("/")[0]) - 1 for p in parameters[1:]]
@@ -113,6 +133,9 @@ with open("./assets/obj.obj", "r") as cubeFile:
 
 vertices = np.array(temp_vertices)
 faces = np.array(temp_faces)
+print(f"{len(faces)} triangles")
+print(f"{len(vertices)} vertices")
+move(vertices, -get_center(vertices))
 
 dtheta = 1
 
@@ -183,6 +206,7 @@ while running:
     projected_vertices, behind = project_vertices(vertices, camera_pos)
 
     screen.fill(BLACK)
-    draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
+    # draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
+    draw_solid_faces(faces, vertices, projected_vertices, behind, WHITE)
     pygame.display.flip()
     frame += 1
