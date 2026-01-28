@@ -2,6 +2,7 @@ import pygame
 from dataclasses import dataclass
 from math import sin, cos
 import time
+import numpy as np
 
 @dataclass
 class Vertex:
@@ -18,23 +19,23 @@ class Face:
 def rotate(vertices, xRot, yRot, zRot):
     cosx, cosy, cosz = map(cos, [xRot, yRot, zRot])
     sinx, siny, sinz = map(sin, [xRot, yRot, zRot])
-    for i in range(1, len(vertices)):
-        v = vertices[i]
-
-        # Rotation autour de X
-        y = v.y * cosx + v.z * sinx
-        z = -v.y * sinx + v.z * cosx
-        v = Vertex(v.x, y, z)
-
-        # Rotation autour de Y
-        x = v.x * cosy + v.z * siny
-        z = -v.x * siny + v.z * cosy
-        v = Vertex(x, v.y, z)
-
-        # Rotation autour de Z
-        x = v.x * cosz - v.y * sinz
-        y = v.x * sinz + v.y * cosz
-        vertices[i] = Vertex(x, y, v.z)
+    rotation_matrix_x = np.array([
+        [1, 0, 0],
+        [0, cosx, -sinx],
+        [0, sinx, cosx]
+    ])
+    rotation_matrix_y = np.array([
+        [cosy, 0, -siny],
+        [0, 1, 0],
+        [siny, 0, cosy]
+    ])
+    rotation_matrix_z = np.array([
+        [cosz, -sinz, 0],
+        [sinz, cosz, 0],
+        [0, 0, 1]
+    ])
+    rotation_matrix = rotation_matrix_z @ rotation_matrix_y @ rotation_matrix_x
+    vertices[:] = vertices @ rotation_matrix.T
 
 
 def move(vertices, dx, dy, dz):
@@ -45,52 +46,44 @@ def move(vertices, dx, dy, dz):
             vertices[i].z + dz,
         )
 
-def screen_pos(real_pos: Vertex, camera_pos, scaling = (1000, 1000)):
-    x, y, z = real_pos.x, real_pos.y, real_pos.z
+def project_vertices(vertices, camera_pos, scaling = (1000, 1000)):
     cx, cy, cz = camera_pos
     sx, sy = scaling
-    if z - cz <= 0:
-        return None, None
-    if z - cz < 0.001:
-        z = cz + 0.001
-    return (x - cx) / (cz - z) * sx + WIDTH/2, (y - cy) / (cz - z) * sy + HEIGHT/2
 
-def draw_vertices(vertices: List[Vertex], color, camera_pos: Tuple[float, float, float]):
-    for vertex in vertices[1:]:
-        # Compute on_screen position
-        x, y = screen_pos(vertex, camera_pos)
-        if x is None:
-            continue
-        pygame.draw.circle(screen, color, (int(x), int(y)), 5)
+    x = vertices[:, 0]
+    y = vertices[:, 1]
+    z = vertices[:, 2]
 
-def draw_wireframe(faces: List[Face], vertices: List[Tuple[float, float]], color, camera_pos: Tuple[float, float, float]):
-    i = 0
+    z_diff = cz - z
+    z_diff[z_diff == 0] = 0.001
+
+    proj_x = (x - cx) / z_diff * sx + WIDTH/2
+    proj_y = (y - cy) / z_diff * sy + HEIGHT/2
+
+    mask = (z - cz) < 0
+    projected = np.stack((proj_x, proj_y), axis=1)
+
+    return projected, mask
+
+def draw_wireframe(faces: List[Face], projected_vertices, behind, color, camera_pos: Tuple[float, float, float]):
     for face in faces:
-        # convert to screen pos
-        # ax, ay = screen_pos(vertices[face.a], camera_pos)
-        # bx, by = screen_pos(vertices[face.b], camera_pos)
-        # cx, cy = screen_pos(vertices[face.c], camera_pos)
-        ## No need anymore as we precompute the projected positions
-        ax, ay = vertices[face.a]
-        bx, by = vertices[face.b]
-        cx, cy = vertices[face.c]
-        if any([ax is None, bx is None, cx is None]):
+        if behind[face.a] or behind[face.b] or behind[face.c]:
             continue
+
+        tri = [projected_vertices[face.a], projected_vertices[face.b], projected_vertices[face.c]]
 
         # Backface culling
-        if ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) > 0:
+        if ((tri[1][0] - tri[0][0])*(tri[2][1] - tri[0][1]) - (tri[1][1] - tri[0][1])*(tri[2][0] - tri[0][0])) >= 0:
             continue
 
-        tri = [(int(ax), int(ay)), (int(bx), int(by)), (int(cx), int(cy))]
         pygame.draw.polygon(screen, color, tri, 3)
-        i += 1
 
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
 
 # Opens and reads cube.obj
 
-vertices = [-1] # -1 as first value to be directly at index 1 and avoid off-by-one errors
+temp_vertices = []
 faces = []
 
 with open("./assets/teapot.obj", "r") as cubeFile:
@@ -99,14 +92,14 @@ with open("./assets/teapot.obj", "r") as cubeFile:
         parameters = line.split(" ")
         if parameters[0] == "v":
             x, y, z = parameters[1:]
-            vertices.append(Vertex(float(x), float(y), float(z)))
+            temp_vertices.append([float(x), float(y), float(z)])
         elif parameters[0] == "f":
             a, b, c = parameters[1:]
             if "/" in a:
                 a, b, c = a.split("/")[0], b.split("/")[0], c.split("/")[0]
-            faces.append(Face(int(a), int(b), int(c)))
+            faces.append(Face(int(a)-1, int(b)-1, int(c)-1))
 
-# rotate(vertices, 0, 0, .3)
+vertices = np.array(temp_vertices)
 
 dtheta = 1
 
@@ -174,12 +167,9 @@ while running:
         pass
 
     # Project every vertices
-    projected_vertices = [None] * len(vertices)
-    for i in range(1, len(vertices)):
-        projected_vertices[i] = screen_pos(vertices[i], camera_pos)
+    projected_vertices, behind = project_vertices(vertices, camera_pos)
 
     screen.fill(BLACK)
-    draw_wireframe(faces, projected_vertices, WHITE, camera_pos)
-    # draw_vertices(vertices, RED, camera_pos)
+    draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
     pygame.display.flip()
     frame += 1
