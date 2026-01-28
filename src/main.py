@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from math import sin, cos
 import time
 import numpy as np
+import pygame.gfxdraw
 
 @dataclass
 class Vertex:
@@ -44,9 +45,11 @@ def move(vertices, position):
 def get_center(vertices):
     return np.mean(vertices, axis=0)
 
-def project_vertices(vertices, camera_pos, scaling = (1000, 1000)):
+def project_vertices(vertices, camera_pos, fov_angle = 60):
     cx, cy, cz = camera_pos
-    sx, sy = scaling
+    aspect_ratio = WIDTH/HEIGHT
+
+    f = 1/np.tan(np.radians(fov_angle) / 2)
 
     x = vertices[:, 0]
     y = vertices[:, 1]
@@ -55,8 +58,8 @@ def project_vertices(vertices, camera_pos, scaling = (1000, 1000)):
     z_diff = cz - z
     z_diff[z_diff == 0] = 0.001
 
-    proj_x = (x - cx) / z_diff * sx + WIDTH/2
-    proj_y = (y - cy) / z_diff * sy + HEIGHT/2
+    proj_x = ((f/aspect_ratio) * (x - cx) / z_diff + 1) * (WIDTH/2)
+    proj_y = (f * (y - cy) / z_diff + 1) * (HEIGHT/2)
 
     mask = (z - cz) < 0
     projected = np.stack((proj_x, proj_y), axis=1)
@@ -114,20 +117,23 @@ def draw_solid_faces(faces, vertices, projected_vertices, behind, color):
     norms = np.linalg.norm(normals, axis=1, keepdims=True)
     normals /= np.where(norms == 0, 1.0, norms)
 
+    intensities = np.sum(normals * LIGHT_DIR, axis=1)
+    intensities = np.clip(intensities, 0, 1)
+    intensities = 0.1 + 0.9 * intensities
+
     z_depth = np.mean(tri_points[:, :, 2], axis=1)
+
+    base_col = np.array(color)
+    all_colors = intensities[:, np.newaxis] * base_col
+    all_colors = all_colors.astype(np.uint8)
 
     order = np.argsort(z_depth)[::-1]
     sorted_faces = final_faces[order]
-    sorted_normals = normals[order]
+    sorted_colors = all_colors[order]    
 
     pts_int = projected_vertices.astype(np.int32)
     for i in range(len(sorted_faces)):
-        face = sorted_faces[i]
-        normal = sorted_normals[i]
-
-        face_color = get_face_color(normal, color)
-
-        pygame.draw.polygon(screen, face_color, pts_int[face], 0)
+        pygame.gfxdraw.filled_polygon(screen, pts_int[sorted_faces[i]], sorted_colors[i])
 
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
@@ -159,6 +165,7 @@ print(f"{len(vertices)} vertices")
 move(vertices, -get_center(vertices))
 
 dtheta = 1
+fov = 60
 
 WIDTH = 1000
 HEIGHT = 1000
@@ -206,8 +213,10 @@ while running:
         if joystick_control:
             lx = deadzone(joy.get_axis(0))
             ly = deadzone(joy.get_axis(1))
+            lt = deadzone(joy.get_axis(2))
             rx = deadzone(joy.get_axis(3))
             ry = deadzone(joy.get_axis(4))
+            rt = deadzone(joy.get_axis(5))
     
     if frame == 10:
         current_time10 = time.perf_counter()
@@ -219,13 +228,13 @@ while running:
     last_time = current_time
     WIDTH, HEIGHT = screen.get_size()
     if joystick_control:
-        camera_pos = (camera_pos[0] - lx*camera_speed*dt, camera_pos[1], camera_pos[2] - ly*camera_speed*dt)
+        camera_pos = (camera_pos[0] - lx*camera_speed*dt, camera_pos[1] - ((lt * 2)-1)*camera_speed*dt + ((rt * 2) - 1)*camera_speed*dt, camera_pos[2] - ly*camera_speed*dt)
         rotate(vertices, dtheta*ry*dt, dtheta*rx*dt, 0)
     else:
         rotate(vertices, 0, dtheta*dt, 0)
 
     # Project every vertices
-    projected_vertices, behind = project_vertices(vertices, camera_pos)
+    projected_vertices, behind = project_vertices(vertices, camera_pos, fov)
 
     screen.fill(BLACK)
     # draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
