@@ -65,18 +65,28 @@ def project_vertices(vertices, camera_pos, scaling = (1000, 1000)):
 
     return projected, mask
 
-def draw_wireframe(faces: List[Face], projected_vertices, behind, color, camera_pos: Tuple[float, float, float]):
-    for face in faces:
-        if behind[face.a] or behind[face.b] or behind[face.c]:
-            continue
+def get_visible_faces(vertices, faces_idxs):
+    A = vertices[faces_idxs[:, 0]]
+    B = vertices[faces_idxs[:, 1]]
+    C = vertices[faces_idxs[:, 2]]
 
-        tri = [projected_vertices[face.a], projected_vertices[face.b], projected_vertices[face.c]]
+    v1 = B - A
+    v2 = C - A
+    dets = v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]
 
-        # Backface culling
-        if ((tri[1][0] - tri[0][0])*(tri[2][1] - tri[0][1]) - (tri[1][1] - tri[0][1])*(tri[2][0] - tri[0][0])) >= 0:
-            continue
+    return faces_idxs[dets < 0]
 
-        pygame.draw.polygon(screen, color, tri, 3)
+def draw_wireframe(faces, projected_vertices, behind, color, camera_pos: Tuple[float, float, float]):
+    faces_behind = behind[faces]
+    valid_mask = ~np.any(faces_behind, axis=1)
+    visible_faces = faces[valid_mask]
+
+    final_faces = get_visible_faces(projected_vertices, visible_faces)
+
+    pts_to_draw = projected_vertices.astype(np.int32)
+
+    for face in final_faces:
+        pygame.draw.polygon(screen, color, [pts_to_draw[face[0]], pts_to_draw[face[1]], pts_to_draw[face[2]]], 1)
 
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
@@ -84,22 +94,25 @@ def deadzone(v, dz=0.1):
 # Opens and reads cube.obj
 
 temp_vertices = []
-faces = []
+temp_faces = []
 
-with open("./assets/teapot.obj", "r") as cubeFile:
+with open("./assets/obj.obj", "r") as cubeFile:
     for line in cubeFile.readlines():
         line = line.strip()
         parameters = line.split(" ")
         if parameters[0] == "v":
-            x, y, z = parameters[1:]
+            x, y, z = parameters[2:]
             temp_vertices.append([float(x), float(y), float(z)])
         elif parameters[0] == "f":
-            a, b, c = parameters[1:]
-            if "/" in a:
-                a, b, c = a.split("/")[0], b.split("/")[0], c.split("/")[0]
-            faces.append(Face(int(a)-1, int(b)-1, int(c)-1))
+            indices = [int(p.split("/")[0]) - 1 for p in parameters[1:]]
+            if len(indices) == 3:
+                temp_faces.append(indices)
+            else:
+                for i in range(1, len(indices) - 1):
+                    temp_faces.append([indices[0], indices[i], indices[i+1]])
 
 vertices = np.array(temp_vertices)
+faces = np.array(temp_faces)
 
 dtheta = 1
 
