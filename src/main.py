@@ -74,6 +74,13 @@ def get_visible_faces(vertices, faces_idxs):
 
     return faces_idxs[dets < 0]
 
+def get_face_color(normal, base_color):
+    intensity = np.dot(normal, LIGHT_DIR)
+    intensity = max(0, intensity)
+
+    intensity = 0.1 + 0.9 * intensity
+    return [int(c*intensity) for c in base_color]
+
 def draw_wireframe(faces, projected_vertices, behind, color, camera_pos: Tuple[float, float, float]):
     faces_behind = behind[faces]
     valid_mask = ~np.any(faces_behind, axis=1)
@@ -98,15 +105,29 @@ def draw_solid_faces(faces, vertices, projected_vertices, behind, color):
     dets = (B_2d[:, 0] - A_2d[:, 0]) * (C_2d[:, 1] - A_2d[:, 1]) - (B_2d[:, 1] - A_2d[:, 1]) * (C_2d[:, 0] - A_2d[:, 0])
     final_faces = visible_faces[dets < 0]
 
-    z_coords = vertices[final_faces, 2]
-    z_depth = np.mean(z_coords, axis=1)
+
+    tri_points = vertices[final_faces]
+    v1 = tri_points[:, 1] - tri_points[:, 0]
+    v2 = tri_points[:, 2] - tri_points[:, 0]
+    normals = np.cross(v1, v2)
+
+    norms = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals /= np.where(norms == 0, 1.0, norms)
+
+    z_depth = np.mean(tri_points[:, :, 2], axis=1)
 
     order = np.argsort(z_depth)[::-1]
     sorted_faces = final_faces[order]
+    sorted_normals = normals[order]
 
     pts_int = projected_vertices.astype(np.int32)
-    for face in sorted_faces:
-        pygame.draw.polygon(screen, color, pts_int[face], 0)
+    for i in range(len(sorted_faces)):
+        face = sorted_faces[i]
+        normal = sorted_normals[i]
+
+        face_color = get_face_color(normal, color)
+
+        pygame.draw.polygon(screen, face_color, pts_int[face], 0)
 
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
@@ -146,6 +167,8 @@ FPS = 165
 WHITE = (255, 255, 255)
 RED = (255, 0, 0)
 BLACK = (0, 0, 0)
+
+LIGHT_DIR = np.array([0, 0, -1])
 
 pygame.init()
 screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
@@ -200,7 +223,6 @@ while running:
         rotate(vertices, dtheta*ry*dt, dtheta*rx*dt, 0)
     else:
         rotate(vertices, 0, dtheta*dt, 0)
-        pass
 
     # Project every vertices
     projected_vertices, behind = project_vertices(vertices, camera_pos)
