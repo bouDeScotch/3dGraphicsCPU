@@ -1,6 +1,6 @@
 import pygame
 from dataclasses import dataclass
-from math import sin, cos
+from math import sin, cos, sqrt
 import time
 
 @dataclass
@@ -63,17 +63,39 @@ def draw_vertices(vertices: List[Vertex], color, camera_pos: Tuple[float, float,
             continue
         pygame.draw.circle(screen, color, (int(x), int(y)), 5)
 
-def draw_wireframe(faces: List[Face], vertices: List[Tuple[float, float]], color, camera_pos: Tuple[float, float, float]):
+def get_color(face: Face, vertices: List[Vertex], color: Tuple[int, int, int], light_dir=(0, 0, -1)):
+    A, B, C = vertices[face.a], vertices[face.b], vertices[face.c]
+
+    abx, aby, abz = B.x - A.x, B.y - A.y, B.z - A.z
+    acx, acy, acz = C.x - A.x, C.y - A.y, C.z - A.z
+
+    nx = aby * acz - abz * acy
+    ny = abz * acx - abx * acz
+    nz = abx * acy - aby * acx
+
+    length = sqrt(nx**2 + ny**2 + nz**2)
+    if length != 0:
+        nx /= length
+        ny /= length
+        nz /= length
+
+    dot = nx*light_dir[0] + ny*light_dir[1] + nz*light_dir[2]
+    intensity = max(0, dot) * 0.9 + 0.1
+    return [int(c*intensity) for c in color]
+
+def draw_wireframe(faces: List[Face], projected_vertices: List[Tuple[float, float]], actual_vertices: List[Vertex], color: Tuple[int, int, int], camera_pos: Tuple[float, float, float]):
     i = 0
-    for face in faces:
+    sorted_faces = faces.copy()
+    sorted_faces.sort(key=lambda elem: max(actual_vertices[v].z for v in [elem.a, elem.b, elem.c]))
+    for face in sorted_faces[::-1]:
         # convert to screen pos
         # ax, ay = screen_pos(vertices[face.a], camera_pos)
         # bx, by = screen_pos(vertices[face.b], camera_pos)
         # cx, cy = screen_pos(vertices[face.c], camera_pos)
         ## No need anymore as we precompute the projected positions
-        ax, ay = vertices[face.a]
-        bx, by = vertices[face.b]
-        cx, cy = vertices[face.c]
+        ax, ay = projected_vertices[face.a]
+        bx, by = projected_vertices[face.b]
+        cx, cy = projected_vertices[face.c]
         if any([ax is None, bx is None, cx is None]):
             continue
 
@@ -82,7 +104,8 @@ def draw_wireframe(faces: List[Face], vertices: List[Tuple[float, float]], color
             continue
 
         tri = [(int(ax), int(ay)), (int(bx), int(by)), (int(cx), int(cy))]
-        pygame.draw.polygon(screen, color, tri, 3)
+        face_color = get_color(face, actual_vertices, color)
+        pygame.draw.polygon(screen, face_color, tri)
         i += 1
 
 def deadzone(v, dz=0.1):
@@ -179,7 +202,7 @@ while running:
         projected_vertices[i] = screen_pos(vertices[i], camera_pos)
 
     screen.fill(BLACK)
-    draw_wireframe(faces, projected_vertices, WHITE, camera_pos)
+    draw_wireframe(faces, projected_vertices, vertices, WHITE, camera_pos)
     # draw_vertices(vertices, RED, camera_pos)
     pygame.display.flip()
     frame += 1
