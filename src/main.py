@@ -18,27 +18,39 @@ class Face:
     b: int
     c: int
 
-def rotate(vertices, xRot, yRot, zRot):
-    cosx, cosy, cosz = map(cos, [xRot, yRot, zRot])
-    sinx, siny, sinz = map(sin, [xRot, yRot, zRot])
-    rotation_matrix_x = np.array([
-        [1, 0, 0],
-        [0, cosx, -sinx],
-        [0, sinx, cosx]
-    ])
-    rotation_matrix_y = np.array([
-        [cosy, 0, -siny],
-        [0, 1, 0],
-        [siny, 0, cosy]
-    ])
-    rotation_matrix_z = np.array([
-        [cosz, -sinz, 0],
-        [sinz, cosz, 0],
-        [0, 0, 1]
-    ])
-    rotation_matrix = rotation_matrix_z @ rotation_matrix_y @ rotation_matrix_x
-    vertices[:] = vertices @ rotation_matrix.T
+def apply_view_transform(vertices, camera_pos, yaw, pitch):
+    # 1. Translation: Move world so camera is at (0,0,0)
+    rel_vertices = vertices - camera_pos
 
+    # 2. Rotation: Rotate world opposite to camera rotation
+    # We want to align the camera's view direction with the Z axis (or -Z)
+    
+    # Yaw Rotation (around Y)
+    # If camera rotates +Yaw (right), world rotates -Yaw (left)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    
+    # Rotation matrix for -Yaw around Y
+    # cos(-a) = cos(a), sin(-a) = -sin(a)
+    # Standard Ry(theta) = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+    # Ry(-yaw) = [[c, 0, -s], [0, 1, 0], [s, 0, c]]
+    rot_y = np.array([
+        [cy, 0, -sy],
+        [0, 1, 0],
+        [sy, 0, cy]
+    ])
+    
+    # Pitch Rotation (around X)
+    # If camera looks up (+Pitch), world rotates down (-Pitch)
+    cx, sx = np.cos(pitch), np.sin(pitch)
+    # Rx(-pitch)
+    rot_x = np.array([
+        [1, 0, 0],
+        [0, cx, sx],
+        [0, -sx, cx]
+    ])
+    
+    # Apply Y then X (standard FPS order inverse)
+    return rel_vertices @ rot_y @ rot_x
 
 def move(vertices, position):
     vertices += position
@@ -46,23 +58,33 @@ def move(vertices, position):
 def get_center(vertices):
     return np.mean(vertices, axis=0)
 
-def project_vertices(vertices, camera_pos, fov_angle = 60):
-    cx, cy, cz = camera_pos
+def project_vertices(view_vertices, fov_angle=60):
     aspect_ratio = WIDTH/HEIGHT
-
     f = 1/np.tan(np.radians(fov_angle) / 2)
 
-    x = vertices[:, 0]
-    y = vertices[:, 1]
-    z = vertices[:, 2]
+    x = view_vertices[:, 0]
+    y = view_vertices[:, 1]
+    z = view_vertices[:, 2]
 
-    z_diff = cz - z
-    z_diff[z_diff == 0] = 0.001
+    # Z is positive in front of camera (View Space)
+    # We clip anything behind camera (z <= near_clip)
+    
+    z_safe = np.copy(z)
+    z_safe[z_safe < 0.1] = 0.1
 
-    proj_x = ((f/aspect_ratio) * (x - cx) / z_diff + 1) * (WIDTH/2)
-    proj_y = (f * (y - cy) / z_diff + 1) * (HEIGHT/2)
+    # Standard Projection
+    # x' = x * f / z
+    # y' = y * f / z
+    
+    # NOTE: Screen Y goes DOWN, 3D Y goes UP. We invert Y.
+    # We add WIDTH/2, HEIGHT/2 to center on screen.
+    
+    proj_x = ((f/aspect_ratio) * x / z_safe) * (WIDTH/2) + (WIDTH/2)
+    proj_y = (-(f * y) / z_safe) * (HEIGHT/2) + (HEIGHT/2) 
 
-    mask = (z - cz) < 0
+    # Clip very close or behind
+    mask = z < 0.1
+    
     projected = np.stack((proj_x, proj_y), axis=1)
 
     return projected, mask
@@ -76,41 +98,36 @@ def get_visible_faces(vertices, faces_idxs):
     v2 = C - A
     dets = v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0]
 
-    return faces_idxs[dets < 0]
+    return faces_idxs[dets > 0]
 
-def get_face_color(normal, base_color):
-    intensity = np.dot(normal, LIGHT_DIR)
-    intensity = max(0, intensity)
-
-    intensity = 0.1 + 0.9 * intensity
-    return [int(c*intensity) for c in base_color]
-
-def draw_wireframe(faces, projected_vertices, behind, color, camera_pos: Tuple[float, float, float]):
+def draw_solid_faces(faces, vertices, projected_vertices, behind, colors, view_vertices):
+    # Cull triangles if ANY vertex is behind the camera / too close
+    # This prevents the "infinite triangle" glitch (white screen flash)
     faces_behind = behind[faces]
-    valid_mask = ~np.any(faces_behind, axis=1)
-    visible_faces = faces[valid_mask]
-
-    final_faces = get_visible_faces(projected_vertices, visible_faces)
     
-    pts_to_draw = np.nan_to_num(projected_vertices)
-    pts_to_draw = pts_to_draw.astype(np.int32)
-
-    for face in final_faces:
-        pygame.draw.polygon(screen, color, [pts_to_draw[face[0]], pts_to_draw[face[1]], pts_to_draw[face[2]]], 1)
-
-def draw_solid_faces(faces, vertices, projected_vertices, behind, colors):
-    faces_behind = behind[faces]
+    # If ANY vertex of the face is masked (behind), discard the whole face
     valid_mask = ~np.any(faces_behind, axis=1)
     visible_faces = faces[valid_mask]
 
+    if len(visible_faces) == 0:
+        return
+
+    # Backface culling
     A_2d = projected_vertices[visible_faces[:, 0]]
     B_2d = projected_vertices[visible_faces[:, 1]]
     C_2d = projected_vertices[visible_faces[:, 2]]
+    
+    # Cross product 2D
     dets = (B_2d[:, 0] - A_2d[:, 0]) * (C_2d[:, 1] - A_2d[:, 1]) - (B_2d[:, 1] - A_2d[:, 1]) * (C_2d[:, 0] - A_2d[:, 0])
+    
+    # Only draw faces facing the camera
     final_faces = visible_faces[dets < 0]
 
+    if len(final_faces) == 0:
+        return
 
-    tri_points = vertices[final_faces]
+    tri_points = view_vertices[final_faces]
+    
     v1 = tri_points[:, 1] - tri_points[:, 0]
     v2 = tri_points[:, 2] - tri_points[:, 0]
     normals = np.cross(v1, v2)
@@ -118,17 +135,29 @@ def draw_solid_faces(faces, vertices, projected_vertices, behind, colors):
     norms = np.linalg.norm(normals, axis=1, keepdims=True)
     normals /= np.where(norms == 0, 1.0, norms)
 
-    intensities = np.sum(normals * LIGHT_DIR, axis=1)
-    intensities = np.clip(intensities, 0, 1)
-    intensities = 0.1 + 0.9 * intensities
+    # Lighting: Fixed direction in View Space
+    view_light_dir = np.array([-0.5, 1.0, -0.5]) # Light from top-left-back
+    view_light_dir /= np.linalg.norm(view_light_dir)
+    
+    # Calculate intensity based on normal
+    intensities = np.sum(normals * view_light_dir, axis=1)
+    intensities = np.clip(intensities, 0, 1) # Only lit if facing light
+    intensities = 0.2 + 0.8 * intensities # Ambient light floor
 
+    # Z-Sorting (Painter's Algorithm)
+    # We must draw from FARTHEST to NEAREST.
+    # In our system (Z+ is forward), Far = Large Z, Near = Small Z.
+    # We want Large Z -> Small Z.
     z_depth = np.mean(tri_points[:, :, 2], axis=1)
 
     base_col = np.array(colors)[valid_mask][dets < 0]
     all_colors = intensities[:, np.newaxis] * base_col
     all_colors = all_colors.astype(np.uint8)
 
+    # argsort gives [Smallest Z ... Largest Z] -> [Near ... Far]
+    # We reverse it [::-1] to get [Far ... Near]
     order = np.argsort(z_depth)[::-1]
+    
     sorted_faces = final_faces[order]
     sorted_colors = all_colors[order]    
 
@@ -139,7 +168,7 @@ def draw_solid_faces(faces, vertices, projected_vertices, behind, colors):
 def deadzone(v, dz=0.1):
     return 0 if abs(v) < dz else v
 
-# Opens and reads cube.obj
+# --- MAIN ---
 
 temp_vertices = []
 temp_faces = []
@@ -163,12 +192,11 @@ vertices = np.array(temp_vertices)
 faces = np.array(temp_faces)
 print(f"{len(faces)} triangles")
 print(f"{len(vertices)} vertices")
+
 move(vertices, -get_center(vertices))
 
-# Generate random colors
 colors = np.array([
     [255, 255, 255] for _ in range(len(faces))
-    # [random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)] for _ in range(len(faces))
 ])
 
 dtheta = 1
@@ -182,11 +210,9 @@ WHITE = (255, 255, 255)
 RED = (255, 0, 0)
 BLACK = (0, 0, 0)
 
-LIGHT_DIR = np.array([0, 0, -1])
-
 pygame.init()
 screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
-pygame.display.set_caption("Super CUBE")
+pygame.display.set_caption("Super CUBE - Free Cam (ZQSD/WASD + Mouse)")
 clock = pygame.time.Clock()
 
 pygame.joystick.init()
@@ -196,55 +222,103 @@ if pygame.joystick.get_count() == 0:
     joystick_control = False
 else:
     print(f"{pygame.joystick.get_count()} controller(s) detected")
-
     joy = pygame.joystick.Joystick(0)
     joy.init()
-    print(f"Will use {joy.get_name()}")
 
-camera_pos = (0, 1, -8)
+# Camera State
+camera_pos = np.array([0.0, 1.0, -8.0])
+camera_yaw = 0.0
+camera_pitch = 0.0
+
 camera_speed = 5
+rot_speed_joy = 2.0
+mouse_sensitivity = 0.002 # Lowered sensitivity
 
 lx, ly, rx, ry = 0, 0, 0, 0
+
+# Mouse Setup
+pygame.mouse.set_visible(False)
+pygame.event.set_grab(True)
+mouse_locked = True
 
 running = True
 frame = 0
 last_time10 = time.perf_counter()
 last_time = last_time10
+
 while running:
-    # clock.tick(FPS)
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
-        elif event.type == pygame.MOUSEWHEEL:
-            camera_pos = (camera_pos[0], camera_pos[1], camera_pos[2]+event.y*0.1)
-        if joystick_control:
-            lx = deadzone(joy.get_axis(0))
-            ly = deadzone(joy.get_axis(1))
-            lt = deadzone(joy.get_axis(2))
-            rx = deadzone(joy.get_axis(3))
-            ry = deadzone(joy.get_axis(4))
-            rt = deadzone(joy.get_axis(5))
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                mouse_locked = not mouse_locked
+                pygame.mouse.set_visible(not mouse_locked)
+                pygame.event.set_grab(mouse_locked)
+        elif event.type == pygame.MOUSEBUTTONDOWN and not mouse_locked:
+             mouse_locked = True
+             pygame.mouse.set_visible(False)
+             pygame.event.set_grab(True)
+
+    current_time = time.perf_counter()
+    dt = current_time - last_time
+    last_time = current_time
     
     if frame == 10:
         current_time10 = time.perf_counter()
         print(f"FPS : {10/(current_time10 - last_time10):.2f}")
         last_time10 = current_time10
         frame = 0
-    current_time = time.perf_counter()
-    dt = current_time - last_time
-    last_time = current_time
+    
     WIDTH, HEIGHT = screen.get_size()
-    if joystick_control:
-        camera_pos = (camera_pos[0] - lx*camera_speed*dt, camera_pos[1] - ((lt * 2)-1)*camera_speed*dt + ((rt * 2) - 1)*camera_speed*dt, camera_pos[2] - ly*camera_speed*dt)
-        rotate(vertices, dtheta*ry*dt, dtheta*rx*dt, 0)
-    else:
-        rotate(vertices, 0, dtheta*dt, 0)
 
-    # Project every vertices
-    projected_vertices, behind = project_vertices(vertices, camera_pos, fov)
+    # Input Handling
+    lx, ly = 0, 0
+    rx, ry = 0, 0
+    vertical = 0
+    
+    keys = pygame.key.get_pressed()
+    # Support BOTH ZQSD (Azerty) and WASD (Qwerty)
+    if keys[pygame.K_z] or keys[pygame.K_w] or keys[pygame.K_UP]:    ly += 1 
+    if keys[pygame.K_s] or keys[pygame.K_DOWN]:                      ly -= 1 
+    if keys[pygame.K_q] or keys[pygame.K_a] or keys[pygame.K_LEFT]:  lx -= 1 
+    if keys[pygame.K_d] or keys[pygame.K_RIGHT]:                     lx += 1 
+    if keys[pygame.K_SPACE]:  vertical += 1
+    if keys[pygame.K_LSHIFT]: vertical -= 1
+    
+    if mouse_locked:
+        mouse_dx, mouse_dy = pygame.mouse.get_rel()
+        camera_yaw += mouse_dx * mouse_sensitivity
+        camera_pitch += mouse_dy * mouse_sensitivity
+    
+    if joystick_control:
+        lx += deadzone(joy.get_axis(0))
+        ly -= deadzone(joy.get_axis(1)) 
+        camera_yaw += deadzone(joy.get_axis(2)) * rot_speed_joy * dt
+        camera_pitch += deadzone(joy.get_axis(3)) * rot_speed_joy * dt
+        lt = (joy.get_axis(4) + 1) / 2
+        rt = (joy.get_axis(5) + 1) / 2
+        vertical += (rt - lt)
+
+    # Update Camera
+    move_speed = camera_speed * dt
+    
+    # Direction vectors
+    fwd_x = np.sin(camera_yaw)
+    fwd_z = np.cos(camera_yaw)
+    right_x = np.cos(camera_yaw)
+    right_z = -np.sin(camera_yaw)
+    
+    camera_pos[0] += (lx * right_x + ly * fwd_x) * move_speed
+    camera_pos[2] += (lx * right_z + ly * fwd_z) * move_speed
+    camera_pos[1] += vertical * move_speed
+
+    # Render
+    view_vertices = apply_view_transform(vertices, camera_pos, camera_yaw, camera_pitch)
+    projected_vertices, behind = project_vertices(view_vertices, fov)
 
     screen.fill(BLACK)
-    # draw_wireframe(faces, projected_vertices, behind, WHITE, camera_pos)
-    draw_solid_faces(faces, vertices, projected_vertices, behind, colors)
+    draw_solid_faces(faces, vertices, projected_vertices, behind, colors, view_vertices)
+    
     pygame.display.flip()
     frame += 1
