@@ -187,6 +187,14 @@ LIGHT_DIR = np.array([0, 0, -1])
 pygame.init()
 screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
 pygame.display.set_caption("Super CUBE")
+
+# Load Icon
+try:
+    icon_surf = pygame.image.load("./assets/icon_simple.bmp")
+    pygame.display.set_icon(icon_surf)
+except Exception as e:
+    print(f"Could not load icon: {e}")
+
 clock = pygame.time.Clock()
 
 pygame.joystick.init()
